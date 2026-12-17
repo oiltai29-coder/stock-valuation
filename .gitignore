@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+*.log
+
+# ข้อมูลส่วนตัวที่ส่งออกจากแอพ (พอร์ต ไฟล์สำรอง) ห้ามขึ้น GitHub
+stock-database*.json
+portfolio-transactions-*.csv
+portfolio-summary-*.csv
+stock-comparison-*.csv
