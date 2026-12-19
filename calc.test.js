@@ -919,3 +919,21 @@ test('index.html: ฟอร์มพอร์ตมีโหมดปรับ�
   assert.ok(/StockCalc\.xirr/.test(html) && /StockCalc\.portfolioFlows/.test(html), 'ต้องคำนวณ XIRR ผ่าน calc.js');
   assert.ok(/StockCalc\.justifiedPbv/.test(html) && /StockCalc\.normalizedValue/.test(html) && /SECTOR_METHODS/.test(html), 'ต้องใช้โมเดลตามประเภทหุ้นจาก calc.js');
 });
+
+test('เอกสารและสัญญาอนุญาต: ไม่อ้างถึงไฟล์ที่ไม่มีในรีโป และไฟล์ที่ต้องมีครบ', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.ok(!/worker\.js/.test(html), 'ข้อความในแอพต้องไม่อ้างถึง worker.js ที่ไม่ได้อยู่ในรีโป');
+  assert.ok(html.includes('docs/PROXY.md'), 'ข้อความในแอพต้องชี้ไปที่ docs/PROXY.md');
+  ['LICENSE', 'docs/PROXY.md', 'tools/mock-proxy.js', 'README.md', 'fonts/LICENSE-IBM-Plex-OFL.txt'].forEach(f =>
+    assert.ok(fs.existsSync(path.join(__dirname, f)), 'ขาดไฟล์ ' + f));
+  const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert.ok(/actions\/workflows\/ci\.yml\/badge\.svg/.test(readme), 'README ต้องมีป้ายสถานะ CI');
+  assert.ok(/ไม่ใช่คำแนะนำการลงทุน/.test(readme) && /ไม่ได้ตรวจกับงบจริง/.test(readme), 'README ต้องมีคำเตือนเรื่องข้อมูลตัวอย่างและไม่ใช่คำแนะนำ');
+  assert.ok(/^MIT License/m.test(fs.readFileSync(path.join(__dirname, 'LICENSE'), 'utf8')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).license, 'MIT');
+  // เอกสารต้องระบุทุก endpoint และรหัสข้อผิดพลาดที่แอพรู้จัก
+  const doc = fs.readFileSync(path.join(__dirname, 'docs', 'PROXY.md'), 'utf8');
+  ['/health', '/quote', '/fundamentals', 'ALLOWED_ORIGIN', 'no-key', 'rate', 'yahoo-429', 'yahoo-http-'].forEach(k => assert.ok(doc.includes(k), 'PROXY.md ไม่กล่าวถึง ' + k));
+  const known = [...html.matchAll(/case '([a-z0-9\-]+)':\s*return '/g)].map(m => m[1]);
+  ['no-key', 'auth', 'plan', 'rate', 'no-data', 'yahoo-no-data', 'yahoo-429'].forEach(c => { assert.ok(known.includes(c), 'แอพไม่รู้จักรหัส ' + c); assert.ok(doc.includes('`' + c + '`'), 'PROXY.md ไม่ระบุรหัส ' + c); });
+});

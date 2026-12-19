@@ -1218,7 +1218,7 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="saveProxyBtn">บันทึก</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="testProxyBtn">ทดสอบ</button>
                 </div>
-                <p class="ps-help">วาง URL ของ Worker ที่ deploy แล้ว (ดูวิธีในไฟล์ worker.js) ราคาดึงจาก Yahoo Finance (หุ้นไทยใช้ .BK อาจดีเลย์ประมาณ 15 นาที) ส่วน EPS / BVPS / DPS หุ้นสหรัฐดึงจาก Finnhub (ถ้าตั้งคีย์) หุ้นไทยดึงจาก Yahoo Finance คีย์เก็บเป็น Secret ใน Worker ไม่ต้องกรอกในแอป</p>
+                <p class="ps-help">วาง URL ของ Proxy ที่คุณ deploy เอง เช่น Cloudflare Worker (ข้อกำหนดอยู่ในไฟล์ docs/PROXY.md ของโปรเจกต์) ราคาดึงจาก Yahoo Finance (หุ้นไทยใช้ .BK อาจดีเลย์ประมาณ 15 นาที) ส่วน EPS / BVPS / DPS หุ้นสหรัฐดึงจาก Finnhub (ถ้าตั้งคีย์) หุ้นไทยดึงจาก Yahoo Finance คีย์เก็บเป็น Secret ใน Worker ไม่ต้องกรอกในแอป</p>
               </div>
               <div class="db-toolbar" id="dbToolbar">
                 <span class="db-count" id="dbCount">คลังข้อมูล: —</span>
@@ -4739,11 +4739,11 @@
           try { body = await res.json(); } catch (e) { body = null; }
           if (res.ok && body && body.ok) {
             return { ok: true, code: 'ok', finnhubKey: !!body.finnhubKey,
-              text: 'Worker ตอบกลับปกติ · Finnhub key: ' + (body.finnhubKey ? 'ตั้งค่าแล้ว' : 'ยังไม่ได้ตั้ง') + (body.yahooFundamentals ? ' · งบสำรอง Yahoo Finance: พร้อมใช้' : ' · Worker เป็นเวอร์ชันเก่า ยังไม่มีงบสำรอง Yahoo (วางโค้ด worker.js ใหม่)') };
+              text: 'Worker ตอบกลับปกติ · Finnhub key: ' + (body.finnhubKey ? 'ตั้งค่าแล้ว' : 'ยังไม่ได้ตั้ง') + (body.yahooFundamentals ? ' · งบสำรอง Yahoo Finance: พร้อมใช้' : ' · Proxy ไม่ได้แจ้งว่ามีงบสำรอง Yahoo (ดู docs/PROXY.md หัวข้อ /health)') };
           }
           if (res.status === 403) return { ok: false, code: 'forbidden', text: 'Worker ปฏิเสธคำขอ (403) ค่า ALLOWED_ORIGIN ไม่ตรงกับหน้านี้ (หน้านี้ส่ง Origin: ' + origin + ') ให้แก้ ALLOWED_ORIGIN ให้ตรง หรือลบตัวแปรนี้ชั่วคราวเพื่อทดสอบ' };
           if (res.status === 404) return { ok: false, code: 'http-404', text: 'พบเซิร์ฟเวอร์ แต่ไม่ใช่ Worker นี้ (404) ตรวจว่า URL ถูกชื่อ และ Worker deploy แล้ว' };
-          if (res.status >= 500) return { ok: false, code: 'http-5xx', text: 'Worker ตอบ error ฝั่งเซิร์ฟเวอร์ (' + res.status + ') มักเกิดจากโค้ดที่วางไม่ครบหรือมีที่ผิด ให้วางโค้ดจาก worker.js ใหม่ทั้งไฟล์แล้ว Deploy' };
+          if (res.status >= 500) return { ok: false, code: 'http-5xx', text: 'Worker ตอบ error ฝั่งเซิร์ฟเวอร์ (' + res.status + ') มักเกิดจากโค้ดของ Proxy มีข้อผิดพลาด ให้ดูบันทึก (log) ของ Worker แล้วแก้และ Deploy ใหม่' };
           return { ok: false, code: 'http-' + res.status, text: 'Worker ตอบกลับสถานะ ' + res.status + ' ซึ่งไม่ปกติ' };
         } catch (e) {
           // เบราว์เซอร์ไม่บอกสาเหตุ จึงลองยิงแบบ no-cors: ถ้าได้ผล แปลว่าเซิร์ฟเวอร์ตอบ แต่ถูกบล็อกด้วย CORS
