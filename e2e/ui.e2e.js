@@ -9,6 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
+const { createMockProxy } = require('../tools/mock-proxy.js');
 let chromium, axeSource = null;
 try { chromium = require('playwright-core').chromium; } catch (e) { /* ไม่มีแพ็กเกจ */ }
 try { axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'); } catch (e) { /* ไม่มี axe */ }
@@ -257,6 +258,116 @@ test('ที่เก็บข้อมูลของเบราว์เซ�
   assert.equal(await pg.locator('#pfTxTable tbody tr').count(), 1); assert.deepEqual(errs, []); await ctx.close();
 });
 
+// ------------------------------------------------------------------ Proxy ราคาสด/งบ (ใช้ตัวจำลองตาม docs/PROXY.md)
+const setProxy = async (pg, url) => {
+  await pg.evaluate(() => { document.getElementById('dataSettings').open = true; });
+  await pg.fill('#proxyUrlInput', url); await pg.click('#saveProxyBtn'); await settle(pg, 100);
+};
+
+test('Proxy: ปุ่มทดสอบ ราคาสด และงบจาก API ทำงานตามข้อกำหนด', async (t) => {
+  const pg = await open(t); if (!pg) return;
+  const mock = await createMockProxy();
+  try {
+    await setProxy(pg, mock.url);
+    await pg.click('#testProxyBtn');
+    await pg.waitForFunction(() => /เชื่อมต่อสำเร็จ/.test(document.getElementById('toastTitle').textContent));
+    assert.match(await text(pg, '#toastMessage'), /AAPL ราคา 250\.5/);
+    await search(pg, 'AAPL');
+    await pg.waitForFunction(() => document.getElementById('priceInput').value === '250.5');
+    assert.equal(await pg.inputValue('#epsInput'), '6.9', 'EPS ต้องมาจากงบของ Proxy');
+    assert.equal(await pg.inputValue('#bvpsInput'), '4.2');
+    assert.match(await text(pg, '#fundMeta'), /Finnhub/);
+    assert.ok(!/ไม่ใช่ราคาสด/.test(await text(pg, '#priceMeta')), 'ราคาต้องเป็นราคาสด ไม่ใช่ราคาจากคลัง');
+    const paths = mock.log.map(r => r.path);
+    assert.ok(paths.includes('/health') && paths.includes('/quote') && paths.includes('/fundamentals'));
+    assert.ok(mock.log.some(r => r.path === '/quote' && r.symbols === 'AAPL'), 'หุ้นสหรัฐส่งชื่อปกติ');
+    await search(pg, 'PTT');
+    assert.ok(mock.log.some(r => r.path === '/quote' && r.symbols === 'PTT.BK'), 'หุ้นไทยต้องต่อท้าย .BK');
+    assert.equal(await pg.inputValue('#priceInput'), '38.25');
+    assert.deepEqual(pg.errors, []);
+  } finally { await mock.close(); await pg.ctx.close(); }
+});
+
+test('Proxy: ตอบ 403 พร้อม CORS ปกติ แอพต้องบอกว่า Worker ปฏิเสธและอธิบายวิธีแก้', async (t) => {
+  const pg = await open(t); if (!pg) return;
+  const mock = await createMockProxy({ reject403: true });
+  try {
+    await setProxy(pg, mock.url);
+    await pg.click('#testProxyBtn');
+    await pg.waitForFunction(() => /เชื่อมต่อไม่สำเร็จ/.test(document.getElementById('toastTitle').textContent));
+    assert.match(await text(pg, '#toastMessage'), /Worker ปฏิเสธคำขอ \(403\) ค่า ALLOWED_ORIGIN ไม่ตรงกับหน้านี้ \(หน้านี้ส่ง Origin: null \(เปิดไฟล์จากเครื่องโดยตรง\)\)/);
+  } finally { await pg.ctx.close(); await mock.close(); }
+});
+
+test('Proxy: ALLOWED_ORIGIN ไม่ตรง (เบราว์เซอร์บล็อกเป็น CORS) แอพต้องอธิบายสาเหตุ และ Proxy ล่มต้องไม่ค้าง', async (t) => {
+  const pg = await open(t); if (!pg) return;
+  const mock = await createMockProxy({ allowedOrigin: 'https://example.com' });
+  try {
+    await setProxy(pg, mock.url);
+    await pg.click('#testProxyBtn');
+    await pg.waitForFunction(() => /เชื่อมต่อไม่สำเร็จ/.test(document.getElementById('toastTitle').textContent));
+    assert.match(await text(pg, '#toastMessage'), /ALLOWED_ORIGIN ไม่ตรงกับหน้านี้ \(หน้านี้ส่ง Origin: null/);
+  } finally { await mock.close(); }
+  await setProxy(pg, mock.url);                     // เซิร์ฟเวอร์ปิดแล้ว = Proxy ล่ม
+  await search(pg, 'PTT');
+  await pg.waitForFunction(() => !document.getElementById('fetchPriceBtn').disabled, null, { timeout: 15000 });
+  assert.equal(await pg.inputValue('#priceInput'), '37', 'ใช้ราคาจากคลังเมื่อ Proxy ล่ม');
+  assert.match(await text(pg, '#priceMeta'), /ไม่ใช่ราคาสด/);
+  await pg.ctx.close();
+});
+
+test('Proxy: งบที่ดึงไม่ได้ ต้องบอกรหัสสาเหตุเป็นภาษาไทย และราคาสดยังใช้ได้', async (t) => {
+  const pg = await open(t); if (!pg) return;
+  const mock = await createMockProxy({ errors: { 'AAPL': 'rate' } });
+  try {
+    await setProxy(pg, mock.url);
+    await search(pg, 'AAPL');
+    await pg.waitForFunction(() => document.getElementById('priceInput').value === '250.5');
+    assert.match(await text(pg, '#fundMeta'), /เรียก Finnhub ถี่เกินกำหนด/);
+  } finally { await mock.close(); await pg.ctx.close(); }
+});
+
+test('Proxy: ค้นหุ้นสองตัวติดกัน คำตอบที่ช้ากว่าต้องไม่ทับตัวหลัง (race)', async (t) => {
+  const pg = await open(t); if (!pg) return;
+  const mock = await createMockProxy({
+    quotes: { AAA: { price: 111, currency: 'USD', time: 1797300000 }, BBB: { price: 222, currency: 'USD', time: 1797300000 } },
+    fundamentals: {}, delays: { AAA: 1200 } });
+  try {
+    await setProxy(pg, mock.url);
+    // ปุ่มค้นหาถูกล็อกระหว่างค้น แต่กด Enter ในช่องชื่อหุ้นได้ จึงเกิดคำขอซ้อนกันได้จริง
+    await pg.fill('#symbolInput', 'AAA'); await pg.press('#symbolInput', 'Enter');
+    await pg.fill('#symbolInput', 'BBB'); await pg.press('#symbolInput', 'Enter');
+    await pg.waitForFunction(() => document.getElementById('priceInput').value === '222');
+    await pg.waitForTimeout(2800);                       // รอให้คำตอบที่ช้าของ AAA มาถึง
+    assert.ok(mock.log.some(r => r.symbols && r.symbols.includes('AAA')), 'ต้องมีคำขอของ AAA จริง');
+    assert.equal(await pg.inputValue('#symbolInput'), 'BBB'); assert.equal(await pg.inputValue('#priceInput'), '222', 'คำตอบช้าของ AAA ต้องไม่ทับ');
+  } finally { await pg.ctx.close(); await mock.close(); }
+});
+
+test('Proxy: อัปเดตราคาทั้งหมดในตารางเปรียบเทียบ และอัปเดตราคาสดในพอร์ต', async (t) => {
+  const pg = await open(t); if (!pg) return;
+  const mock = await createMockProxy();
+  try {
+    for (const s of ['PTT', 'AAPL']) { await search(pg, s); await pg.click('button[type=submit]'); await settle(pg, 80); }
+    await pg.click('#tabbtn-portfolio');
+    await addTx(pg, 'buy', '2026-01-10', 'PTT', { pfQty: 100, pfPrice: 30 });
+    await addTx(pg, 'buy', '2026-01-10', 'AAPL', { pfQty: 2, pfPrice: 200 }, 'USD');
+    await pg.click('#tabbtn-valuation');
+    await setProxy(pg, mock.url);
+    await pg.click('#refreshAllBtn');
+    await pg.waitForFunction(() => { const t = document.getElementById('watchlistBody').textContent; return t.includes('฿38.25') && t.includes('$250.50'); });
+    const rows = await pg.locator('#watchlistBody tr').allInnerTexts();
+    assert.ok(rows.some(r => r.includes('PTT') && r.includes('฿38.25')), 'PTT ต้องได้ราคาใหม่');
+    assert.ok(rows.some(r => r.includes('AAPL') && r.includes('$250.50')), 'AAPL ต้องได้ราคาใหม่');
+    await pg.click('#tabbtn-portfolio'); await pg.click('#pfRefreshBtn');
+    await pg.waitForFunction(() => [...document.querySelectorAll('.pf-price-input')].map(e => e.value).sort().join(',') === '250.5,38.25');
+    const prices = await pg.locator('.pf-price-input').evaluateAll(els => els.map(e => e.value).sort());
+    assert.deepEqual(prices, ['250.5', '38.25']);
+    assert.match(await text(pg, '#pfHoldings'), /ราคาสด/);
+    assert.deepEqual(pg.errors, []);
+  } finally { await mock.close(); await pg.ctx.close(); }
+});
+
 // ------------------------------------------------------------------ จอมือถือ + การเข้าถึง
 test('จอมือถือ: ไม่มีเนื้อหาล้นแนวนอนในทุกแท็บ', async (t) => {
   const pg = await open(t, { viewport: { width: 390, height: 800 } }); if (!pg) return;
@@ -271,7 +382,7 @@ test('จอมือถือ: ไม่มีเนื้อหาล้นแ
 for (const scheme of ['light', 'dark']) {
   test('การเข้าถึง (axe-core WCAG 2.1 AA + best-practice) ไม่พบข้อผิดพลาดทุกแท็บ โหมด ' + scheme, async (t) => {
     if (!axeSource) return t.skip('ไม่ได้ติดตั้ง axe-core');
-    const pg = await open(t, { colorScheme: scheme }); if (!pg) return;
+    const pg = await open(t, { colorScheme: scheme, reducedMotion: 'reduce' }); if (!pg) return;
     await pg.evaluate(axeSource);
     await search(pg, 'AAPL');
     await pg.evaluate(() => { document.getElementById('extraFold').open = true; document.getElementById('critFold').open = true; });
@@ -280,6 +391,7 @@ for (const scheme of ['light', 'dark']) {
     for (let i = 0; i < 3; i++) await pg.click('button[type=submit]');
     const problems = [];
     const run = async (label) => {
+      await settle(pg, 350);
       const r = await pg.evaluate(() => axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21aa', 'best-practice'] }));
       r.violations.forEach(v => problems.push(label + ': ' + v.id + ' (' + v.nodes.length + ') ' + v.nodes[0].target.join(' ')));
     };
